@@ -3,6 +3,7 @@ import {
   Award,
   Edit3,
   History,
+  Loader2,
   Mail,
   Phone,
   Receipt,
@@ -23,8 +24,8 @@ interface ClientsTabProps {
     email?: string;
     isFrequent: boolean;
     points: number;
-  }) => boolean;
-  onUpdateClient: (client: Client) => boolean;
+  }) => Promise<boolean>;
+  onUpdateClient: (client: Client) => Promise<boolean>;
 }
 
 interface ClientFormState {
@@ -54,6 +55,7 @@ export function ClientsTab({
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [form, setForm] = useState<ClientFormState>(EMPTY_CLIENT_FORM);
   const [formError, setFormError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   const [historyClient, setHistoryClient] = useState<Client | null>(null);
 
@@ -99,8 +101,9 @@ export function ClientsTab({
     setModalOpen(true);
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setFormError('');
 
     const name = form.name.trim();
@@ -121,25 +124,30 @@ export function ClientsTab({
       return;
     }
 
-    if (editingClient) {
-      const ok = onUpdateClient({
-        ...editingClient,
-        name,
-        phone,
-        email,
-        isFrequent: form.isFrequent,
-        points,
-      });
-      if (ok) setModalOpen(false);
-    } else {
-      const ok = onCreateClient({
-        name,
-        phone,
-        email,
-        isFrequent: form.isFrequent,
-        points,
-      });
-      if (ok) setModalOpen(false);
+    setIsSaving(true);
+    try {
+      if (editingClient) {
+        const ok = await onUpdateClient({
+          ...editingClient,
+          name,
+          phone,
+          email,
+          isFrequent: form.isFrequent,
+          points,
+        });
+        if (ok) setModalOpen(false);
+      } else {
+        const ok = await onCreateClient({
+          name,
+          phone,
+          email,
+          isFrequent: form.isFrequent,
+          points,
+        });
+        if (ok) setModalOpen(false);
+      }
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -386,9 +394,17 @@ export function ClientsTab({
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] rounded-2xl bg-gradient-to-r from-[#EC4899] to-[#8B5CF6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-pink-500/20 hover:opacity-95"
+                  disabled={isSaving}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#EC4899] to-[#8B5CF6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-pink-500/20 hover:opacity-95 disabled:opacity-60"
                 >
-                  {editingClient ? 'Guardar cambios' : 'Registrar cliente'}
+                  {isSaving && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {isSaving
+                      ? 'Guardando...'
+                      : editingClient
+                      ? 'Guardar cambios'
+                      : 'Registrar cliente'}
+                  </span>
                 </button>
               </div>
             </form>

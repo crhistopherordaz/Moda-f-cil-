@@ -2,6 +2,7 @@ import { FormEvent, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Edit3,
+  Loader2,
   Package,
   Plus,
   Search,
@@ -14,9 +15,9 @@ import { ConfirmModal } from './ConfirmModal';
 
 interface CatalogTabProps {
   products: ProductVariant[];
-  onCreateVariant: (variant: Omit<ProductVariant, 'id'>) => boolean;
-  onUpdateVariant: (variant: ProductVariant) => boolean;
-  onDeleteVariant: (variantId: string) => void;
+  onCreateVariant: (variant: Omit<ProductVariant, 'id' | 'productId'>) => Promise<boolean>;
+  onUpdateVariant: (originalSku: string, variant: ProductVariant) => Promise<boolean>;
+  onDeleteVariant: (sku: string) => Promise<void>;
 }
 
 interface VariantFormState {
@@ -52,9 +53,10 @@ export function CatalogTab({
   const [sizeFilter, setSizeFilter] = useState('Todas');
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingVariant, setEditingVariant] = useState<ProductVariant | null>(null);
   const [form, setForm] = useState<VariantFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState<ProductVariant | null>(null);
 
@@ -81,14 +83,14 @@ export function CatalogTab({
   }, [products, search, categoryFilter, sizeFilter]);
 
   const openAddModal = () => {
-    setEditingId(null);
+    setEditingVariant(null);
     setForm(EMPTY_FORM);
     setFormError('');
     setModalOpen(true);
   };
 
   const openEditModal = (variant: ProductVariant) => {
-    setEditingId(variant.id);
+    setEditingVariant(variant);
     setForm({
       sku: variant.sku,
       name: variant.name,
@@ -103,8 +105,9 @@ export function CatalogTab({
     setModalOpen(true);
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     setFormError('');
 
     const sku = form.sku.trim().toUpperCase();
@@ -120,7 +123,7 @@ export function CatalogTab({
       return;
     }
     const duplicate = products.some(
-      (p) => p.sku.trim().toUpperCase() === sku && p.id !== editingId
+      (p) => p.sku.trim().toUpperCase() === sku && p.sku !== editingVariant?.sku
     );
     if (duplicate) {
       setFormError(`Ya existe una variante con el SKU ${sku}. Usa un SKU único.`);
@@ -162,12 +165,21 @@ export function CatalogTab({
       minStock,
     };
 
-    const ok = editingId
-      ? onUpdateVariant({ id: editingId, ...payload })
-      : onCreateVariant(payload);
+    setIsSaving(true);
+    try {
+      const ok = editingVariant
+        ? await onUpdateVariant(editingVariant.sku, {
+            id: sku,
+            productId: editingVariant.productId,
+            ...payload,
+          })
+        : await onCreateVariant(payload);
 
-    if (ok) {
-      setModalOpen(false);
+      if (ok) {
+        setModalOpen(false);
+      }
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -355,7 +367,7 @@ export function CatalogTab({
           <div className="animate-scale-pop w-full max-w-lg rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-pink-100 my-auto">
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
               <h3 id="variant-modal-title" className="font-display text-lg font-bold text-slate-900">
-                {editingId ? 'Editar variante' : 'Agregar nueva variante'}
+                {editingVariant ? 'Editar variante' : 'Agregar nueva variante'}
               </h3>
               <button
                 type="button"
@@ -496,9 +508,17 @@ export function CatalogTab({
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] rounded-2xl bg-gradient-to-r from-[#EC4899] to-[#8B5CF6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-pink-500/20 hover:opacity-95"
+                  disabled={isSaving}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#EC4899] to-[#8B5CF6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-pink-500/20 hover:opacity-95 disabled:opacity-60"
                 >
-                  {editingId ? 'Guardar cambios' : 'Agregar al catálogo'}
+                  {isSaving && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>
+                    {isSaving
+                      ? 'Guardando...'
+                      : editingVariant
+                      ? 'Guardar cambios'
+                      : 'Agregar al catálogo'}
+                  </span>
                 </button>
               </div>
             </form>
@@ -520,8 +540,9 @@ export function CatalogTab({
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
           if (deleteTarget) {
-            onDeleteVariant(deleteTarget.id);
+            const sku = deleteTarget.sku;
             setDeleteTarget(null);
+            void onDeleteVariant(sku);
           }
         }}
       />

@@ -5,6 +5,7 @@ import {
   BarChart3,
   Calendar,
   DollarSign,
+  Loader2,
   Receipt,
   RotateCcw,
   TrendingUp,
@@ -22,7 +23,7 @@ interface ReportsTabProps {
   products: ProductVariant[];
   sales: Sale[];
   onPreviewReceipt: (sale: Sale) => void;
-  onResetDemoData: () => void;
+  onResetDemoData: () => Promise<void>;
 }
 
 export function ReportsTab({
@@ -32,6 +33,7 @@ export function ReportsTab({
   onResetDemoData,
 }: ReportsTabProps) {
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
 
   const metrics = useMemo(() => {
     const todayKey = getLocalDayKey(new Date());
@@ -118,17 +120,22 @@ export function ReportsTab({
             Reportes y resumen
           </h2>
           <p className="text-xs text-slate-500">
-            Métricas en tiempo real calculadas con tus ventas e inventario locales
+            Métricas en tiempo real calculadas desde tu base de datos
           </p>
         </div>
 
         <button
           type="button"
+          disabled={isResetting}
           onClick={() => setConfirmResetOpen(true)}
-          className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-600 transition-colors whitespace-nowrap"
+          className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:opacity-60 transition-colors whitespace-nowrap"
         >
-          <RotateCcw className="h-4 w-4" />
-          <span>Restablecer datos de ejemplo</span>
+          {isResetting ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <RotateCcw className="h-4 w-4" />
+          )}
+          <span>{isResetting ? 'Restableciendo...' : 'Restablecer datos de ejemplo'}</span>
         </button>
       </div>
 
@@ -404,9 +411,14 @@ export function ReportsTab({
         confirmLabel="Sí, restablecer"
         cancelLabel="Cancelar"
         onCancel={() => setConfirmResetOpen(false)}
-        onConfirm={() => {
+        onConfirm={async () => {
           setConfirmResetOpen(false);
-          onResetDemoData();
+          setIsResetting(true);
+          try {
+            await onResetDemoData();
+          } finally {
+            setIsResetting(false);
+          }
         }}
       />
     </div>

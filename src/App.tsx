@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Boxes,
+  Database,
   HelpCircle,
   LayoutGrid,
+  Loader2,
+  RefreshCw,
   ShoppingBag,
   Store,
   Users,
@@ -16,6 +20,21 @@ import { ReceiptModal } from './components/ReceiptModal';
 import { ReportsTab } from './components/ReportsTab';
 import { ToastContainer } from './components/ToastContainer';
 import { WelcomeModal } from './components/WelcomeModal';
+import { isSupabaseConfigured } from './lib/supabase';
+import {
+  AllAppData,
+  completeSaleInDb,
+  createClientInDb,
+  createVariantInDb,
+  deleteVariantInDb,
+  fetchAllAppData,
+  registerAdjustmentInDb,
+  registerEntryInDb,
+  resetDatabaseWithDemoData,
+  seedDemoDataIfEmpty,
+  updateClientInDb,
+  updateVariantInDb,
+} from './services/database';
 import {
   AppTab,
   CartItem,
@@ -24,21 +43,10 @@ import {
   PaymentMethod,
   ProductVariant,
   Sale,
-  SaleItem,
   ToastMessage,
   ToastType,
 } from './types';
-import { calculateDiscount, formatMXN, generateId } from './utils/format';
-import {
-  getInitialClients,
-  getInitialMovements,
-  getInitialProducts,
-  getInitialSales,
-  INITIAL_NEXT_FOLIO,
-  readStorage,
-  STORAGE_KEYS,
-  writeStorage,
-} from './utils/storage';
+import { formatMXN, generateId } from './utils/format';
 
 const TABS: {
   id: AppTab;
@@ -52,27 +60,34 @@ const TABS: {
   { id: 'reportes', label: 'Reportes', icon: BarChart3 },
 ];
 
+// Prevent duplicate initial seeding in React StrictMode
+let bootInitPromise: Promise<{ seeded: boolean; data: AllAppData }> | null = null;
+
+async function runInitialBoot(): Promise<{ seeded: boolean; data: AllAppData }> {
+  const seeded = await seedDemoDataIfEmpty();
+  const data = await fetchAllAppData();
+  return { seeded, data };
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+  return fallback;
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('vender');
 
-  const [products, setProducts] = useState<ProductVariant[]>(() =>
-    readStorage<ProductVariant[]>(STORAGE_KEYS.PRODUCTS, getInitialProducts())
-  );
-  const [clients, setClients] = useState<Client[]>(() =>
-    readStorage<Client[]>(STORAGE_KEYS.CLIENTS, getInitialClients())
-  );
-  const [sales, setSales] = useState<Sale[]>(() =>
-    readStorage<Sale[]>(STORAGE_KEYS.SALES, getInitialSales())
-  );
-  const [movements, setMovements] = useState<InventoryMovement[]>(() =>
-    readStorage<InventoryMovement[]>(STORAGE_KEYS.MOVEMENTS, getInitialMovements())
-  );
-  const [nextFolio, setNextFolio] = useState<number>(() =>
-    readStorage<number>(STORAGE_KEYS.NEXT_FOLIO, INITIAL_NEXT_FOLIO)
-  );
-  const [welcomeOpen, setWelcomeOpen] = useState<boolean>(
-    () => !readStorage<boolean>(STORAGE_KEYS.WELCOME_SEEN, false)
-  );
+  const [products, setProducts] = useState<ProductVariant[]>([]);
+  const [clients, setClients] = useState<Client[]>([]);
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [movements, setMovements] = useState<InventoryMovement[]>([]);
+
+  const [isInitialLoading, setIsInitialLoading] = useState<boolean>(isSupabaseConfigured);
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string>('');
+  const [welcomeOpen, setWelcomeOpen] = useState<boolean>(false);
 
   // POS active cart state
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -98,36 +113,62 @@ export default function App() {
       setToasts((prev) => [...prev.slice(-3), { id, type, title, description }]);
       window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4200);
+      }, 4500);
     },
     []
   );
 
-  // Persist to localStorage safely
-  useEffect(() => {
-    writeStorage(STORAGE_KEYS.PRODUCTS, products);
-  }, [products]);
+  const applyAppData = useCallback((data: AllAppData) => {
+    setProducts(data.products);
+    setClients(data.clients);
+    setSales(data.sales);
+    setMovements(data.movements);
+  }, []);
+
+  const refreshFromDb = useCallback(async () => {
+    setIsSyncing(true);
+    try {
+      const fresh = await fetchAllAppData();
+      applyAppData(fresh);
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [applyAppData]);
+
+  const loadInitialData = useCallback(
+    async (forceRetry = false) => {
+      if (!isSupabaseConfigured) return;
+      setIsInitialLoading(true);
+      setLoadError('');
+      try {
+        if (forceRetry || !bootInitPromise) {
+          bootInitPromise = runInitialBoot();
+        }
+        const result = await bootInitPromise;
+        applyAppData(result.data);
+        if (result.seeded) {
+          setWelcomeOpen(true);
+        }
+      } catch (err) {
+        bootInitPromise = null;
+        const msg = getErrorMessage(
+          err,
+          'No se pudo conectar con la base de datos de Supabase.'
+        );
+        setLoadError(msg);
+        pushToast('error', 'Error de conexión', msg);
+      } finally {
+        setIsInitialLoading(false);
+      }
+    },
+    [applyAppData, pushToast]
+  );
 
   useEffect(() => {
-    writeStorage(STORAGE_KEYS.CLIENTS, clients);
-  }, [clients]);
-
-  useEffect(() => {
-    writeStorage(STORAGE_KEYS.SALES, sales);
-  }, [sales]);
-
-  useEffect(() => {
-    writeStorage(STORAGE_KEYS.MOVEMENTS, movements);
-  }, [movements]);
-
-  useEffect(() => {
-    writeStorage(STORAGE_KEYS.NEXT_FOLIO, nextFolio);
-  }, [nextFolio]);
-
-  const handleCloseWelcome = () => {
-    setWelcomeOpen(false);
-    writeStorage(STORAGE_KEYS.WELCOME_SEEN, true);
-  };
+    if (isSupabaseConfigured) {
+      void loadInitialData(false);
+    }
+  }, [loadInitialData]);
 
   const lowStockCount = useMemo(
     () => products.filter((p) => p.stock <= p.minStock).length,
@@ -138,6 +179,35 @@ export default function App() {
     () => cart.reduce((sum, item) => sum + item.quantity, 0),
     [cart]
   );
+
+  // Missing Supabase env vars screen
+  if (!isSupabaseConfigured) {
+    return (
+      <div className="min-h-screen bg-[#FFF7FB] text-slate-900 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-3xl bg-white p-6 sm:p-8 shadow-xl border border-pink-100 text-center space-y-4">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-[#EC4899] via-[#8B5CF6] to-[#FB923C] text-white shadow-md shadow-pink-500/20">
+            <Database className="h-7 w-7" />
+          </div>
+          <div>
+            <h1 className="font-display text-2xl font-extrabold text-slate-900">
+              Falta configurar la base de datos
+            </h1>
+            <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+              Para usar <strong>ModaFácil</strong> con PostgreSQL en Supabase, configura las variables de entorno{' '}
+              <span className="font-mono-num text-xs font-semibold text-[#8B5CF6]">
+                VITE_SUPABASE_URL
+              </span>{' '}
+              y{' '}
+              <span className="font-mono-num text-xs font-semibold text-[#8B5CF6]">
+                VITE_SUPABASE_ANON_KEY
+              </span>{' '}
+              en la configuración de tu proyecto y recarga la página.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // POS Handlers
   const handleAddToCart = (variant: ProductVariant, quantity: number) => {
@@ -210,350 +280,274 @@ export default function App() {
     setCart([]);
   };
 
-  const handleQuickCreateClient = (data: {
+  const handleQuickCreateClient = async (data: {
     name: string;
     phone: string;
     email?: string;
     isFrequent: boolean;
-  }): Client | null => {
-    const newClient: Client = {
-      id: generateId('cli'),
-      name: data.name,
-      phone: data.phone,
-      email: data.email || '',
-      isFrequent: data.isFrequent,
-      points: 0,
-      createdAt: new Date().toISOString(),
-    };
-    setClients((prev) => [newClient, ...prev]);
-    setSelectedClientId(newClient.id);
-    pushToast('success', 'Cliente registrado', `${newClient.name} seleccionado para la venta.`);
-    return newClient;
+  }): Promise<Client | null> => {
+    try {
+      const created = await createClientInDb({
+        name: data.name,
+        phone: data.phone,
+        email: data.email,
+        isFrequent: data.isFrequent,
+        points: 0,
+      });
+      await refreshFromDb();
+      setSelectedClientId(created.id);
+      pushToast('success', 'Cliente registrado', `${created.name} seleccionado para la venta.`);
+      return created;
+    } catch (err) {
+      pushToast(
+        'error',
+        'No se pudo guardar el cliente',
+        getErrorMessage(err, 'Intenta de nuevo.')
+      );
+      return null;
+    }
   };
 
-  const handleCompleteSale = (payment: {
+  const handleCompleteSale = async (payment: {
     method: PaymentMethod;
     cashReceived?: number;
     cardAuthRef?: string;
-  }): boolean => {
-    if (cart.length === 0) {
-      pushToast('error', 'Carrito vacío', 'Agrega productos antes de confirmar.');
-      return false;
-    }
-
-    // Re-verify stock
-    for (const item of cart) {
-      const variant = products.find((p) => p.id === item.variantId);
-      if (!variant || item.quantity > variant.stock || item.quantity <= 0 || item.unitPrice <= 0) {
-        pushToast('error', 'Error de validación', `Revisa el stock y precio de ${item.name}.`);
-        return false;
-      }
-    }
-
-    const client = clients.find((c) => c.id === selectedClientId) ?? null;
-    const isFrequent = Boolean(client?.isFrequent);
-    const subtotal =
-      Math.round(cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0) * 100) /
-      100;
-    const { discountPercent, discountAmount, total } = calculateDiscount(subtotal, isFrequent);
-
-    if (payment.method === 'efectivo') {
-      if (payment.cashReceived === undefined || payment.cashReceived < total) {
-        pushToast('error', 'Monto insuficiente', `Se requiere al menos ${formatMXN(total)}.`);
-        return false;
-      }
-    } else if (!payment.cardAuthRef?.trim()) {
-      pushToast('error', 'Falta autorización', 'Captura la referencia de autorización.');
-      return false;
-    }
-
-    const folio = `MF-${String(nextFolio).padStart(4, '0')}`;
-    const nowIso = new Date().toISOString();
-    const pointsEarned = isFrequent ? Math.floor(total / 100) : 0;
-
-    const saleItems: SaleItem[] = cart.map((item) => ({
-      variantId: item.variantId,
-      sku: item.sku,
-      name: item.name,
-      size: item.size,
-      color: item.color,
-      unitPrice: item.unitPrice,
-      quantity: item.quantity,
-      subtotal: Math.round(item.unitPrice * item.quantity * 100) / 100,
-    }));
-
-    const newSale: Sale = {
-      id: generateId('sale'),
-      folio,
-      createdAt: nowIso,
-      clientId: client?.id ?? null,
-      clientName: client?.name ?? 'Cliente general',
-      clientIsFrequent: isFrequent,
-      items: saleItems,
-      subtotal,
-      discountPercent,
-      discountAmount,
-      total,
-      paymentMethod: payment.method,
-      cashReceived: payment.method === 'efectivo' ? payment.cashReceived : undefined,
-      change:
-        payment.method === 'efectivo' && payment.cashReceived !== undefined
-          ? Math.round((payment.cashReceived - total) * 100) / 100
-          : undefined,
-      cardAuthRef: payment.method === 'tarjeta' ? payment.cardAuthRef?.trim() : undefined,
-      pointsEarned,
-    };
-
-    const updatedAlerts: ProductVariant[] = [];
-    const newMovements: InventoryMovement[] = [];
-
-    const updatedProducts = products.map((variant) => {
-      const soldItem = cart.find((c) => c.variantId === variant.id);
-      if (!soldItem) return variant;
-
-      const prevStock = variant.stock;
-      const newStock = Math.max(0, prevStock - soldItem.quantity);
-      const updatedVariant: ProductVariant = { ...variant, stock: newStock };
-
-      if (newStock <= variant.minStock) {
-        updatedAlerts.push(updatedVariant);
-      }
-
-      newMovements.push({
-        id: generateId('mov'),
-        createdAt: nowIso,
-        type: 'salida',
-        variantId: variant.id,
-        sku: variant.sku,
-        productName: variant.name,
-        quantityDelta: -soldItem.quantity,
-        previousStock: prevStock,
-        newStock,
-        note: `Venta ${folio}`,
+  }): Promise<boolean> => {
+    try {
+      const selectedClient = clients.find((c) => c.id === selectedClientId) ?? null;
+      const { sale, lowStockAlerts } = await completeSaleInDb({
+        cart,
+        client: selectedClient,
+        payment,
       });
 
-      return updatedVariant;
-    });
+      await refreshFromDb();
+      setCart([]);
+      setSelectedClientId('');
+      setActiveReceipt({
+        sale,
+        lowStockAlerts,
+        isReprint: false,
+      });
 
-    setProducts(updatedProducts);
-    setMovements((prev) => [...newMovements, ...prev]);
-    setSales((prev) => [newSale, ...prev]);
-    setNextFolio((prev) => prev + 1);
-
-    if (client && pointsEarned > 0) {
-      setClients((prev) =>
-        prev.map((c) =>
-          c.id === client.id ? { ...c, points: c.points + pointsEarned } : c
-        )
-      );
-    }
-
-    setCart([]);
-    setSelectedClientId('');
-    setActiveReceipt({
-      sale: newSale,
-      lowStockAlerts: updatedAlerts,
-      isReprint: false,
-    });
-
-    pushToast('success', `Venta ${folio} confirmada`, `Total cobrado: ${formatMXN(total)}`);
-    if (updatedAlerts.length > 0) {
       pushToast(
-        'warning',
-        'Alerta de reposición',
-        `${updatedAlerts.length} ${
-          updatedAlerts.length === 1 ? 'producto quedó' : 'productos quedaron'
-        } con stock bajo.`
+        'success',
+        `Venta ${sale.folio} confirmada`,
+        `Total cobrado: ${formatMXN(sale.total)}`
       );
-    }
+      if (lowStockAlerts.length > 0) {
+        pushToast(
+          'warning',
+          'Alerta de reposición',
+          `${lowStockAlerts.length} ${
+            lowStockAlerts.length === 1 ? 'producto quedó' : 'productos quedaron'
+          } con stock bajo.`
+        );
+      }
 
-    return true;
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'No se pudo completar la venta',
+        getErrorMessage(err, 'Ocurrió un error al guardar en la base de datos.')
+      );
+      return false;
+    }
   };
 
   // Catalog Handlers
-  const handleCreateVariant = (data: Omit<ProductVariant, 'id'>): boolean => {
-    const newVariant: ProductVariant = {
-      id: generateId('var'),
-      ...data,
-    };
-    setProducts((prev) => [newVariant, ...prev]);
-    pushToast('success', 'Variante agregada', `${newVariant.sku} · ${newVariant.name}`);
-    return true;
+  const handleCreateVariant = async (
+    data: Omit<ProductVariant, 'id' | 'productId'>
+  ): Promise<boolean> => {
+    try {
+      const created = await createVariantInDb(data);
+      await refreshFromDb();
+      pushToast('success', 'Variante agregada', `${created.sku} · ${created.name}`);
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'No se pudo agregar la variante',
+        getErrorMessage(err, 'Verifica los datos e intenta de nuevo.')
+      );
+      return false;
+    }
   };
 
-  const handleUpdateVariant = (updated: ProductVariant): boolean => {
-    setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    setCart((prev) =>
-      prev.map((item) =>
-        item.variantId === updated.id
-          ? {
-              ...item,
-              sku: updated.sku,
-              name: updated.name,
-              size: updated.size,
-              color: updated.color,
-              unitPrice: updated.price,
-              quantity: Math.min(item.quantity, Math.max(1, updated.stock)),
-            }
-          : item
-      )
-    );
-    pushToast('success', 'Cambios guardados', `${updated.sku} · ${updated.name}`);
-    return true;
+  const handleUpdateVariant = async (
+    originalSku: string,
+    updated: ProductVariant
+  ): Promise<boolean> => {
+    try {
+      const saved = await updateVariantInDb(originalSku, updated);
+      await refreshFromDb();
+      setCart((prev) =>
+        prev.map((item) =>
+          item.variantId === originalSku
+            ? {
+                ...item,
+                variantId: saved.sku,
+                sku: saved.sku,
+                name: saved.name,
+                size: saved.size,
+                color: saved.color,
+                unitPrice: saved.price,
+                quantity: Math.min(item.quantity, Math.max(1, saved.stock)),
+              }
+            : item
+        )
+      );
+      pushToast('success', 'Cambios guardados', `${saved.sku} · ${saved.name}`);
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'No se pudo actualizar la variante',
+        getErrorMessage(err, 'Verifica los datos e intenta de nuevo.')
+      );
+      return false;
+    }
   };
 
-  const handleDeleteVariant = (variantId: string) => {
-    const target = products.find((p) => p.id === variantId);
-    setProducts((prev) => prev.filter((p) => p.id !== variantId));
-    setCart((prev) => prev.filter((c) => c.variantId !== variantId));
-    if (target) {
-      pushToast('info', 'Variante eliminada', `${target.sku} · ${target.name}`);
+  const handleDeleteVariant = async (sku: string): Promise<void> => {
+    const target = products.find((p) => p.sku === sku);
+    try {
+      await deleteVariantInDb(sku);
+      await refreshFromDb();
+      setCart((prev) => prev.filter((c) => c.variantId !== sku));
+      pushToast(
+        'info',
+        'Variante eliminada',
+        target ? `${target.sku} · ${target.name}` : sku
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'No se pudo eliminar',
+        getErrorMessage(err, 'Intenta de nuevo.')
+      );
     }
   };
 
   // Inventory Handlers
-  const handleRegisterEntry = (params: {
+  const handleRegisterEntry = async (params: {
     variantId: string;
     quantity: number;
     supplier: string;
-  }): boolean => {
-    const variant = products.find((p) => p.id === params.variantId);
-    if (!variant) {
-      pushToast('error', 'Producto no encontrado');
+  }): Promise<boolean> => {
+    try {
+      const { newStock } = await registerEntryInDb({
+        sku: params.variantId,
+        quantity: params.quantity,
+        supplier: params.supplier,
+      });
+      await refreshFromDb();
+      pushToast(
+        'success',
+        'Entrada registrada',
+        `+${params.quantity} pzas a ${params.variantId} (Stock actual: ${newStock})`
+      );
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'Error al registrar entrada',
+        getErrorMessage(err, 'Intenta de nuevo.')
+      );
       return false;
     }
-    if (!Number.isInteger(params.quantity) || params.quantity <= 0) {
-      pushToast('error', 'Cantidad inválida', 'La cantidad debe ser mayor a 0.');
-      return false;
-    }
-
-    const prevStock = variant.stock;
-    const newStock = prevStock + params.quantity;
-
-    setProducts((prev) =>
-      prev.map((p) => (p.id === variant.id ? { ...p, stock: newStock } : p))
-    );
-
-    const mov: InventoryMovement = {
-      id: generateId('mov'),
-      createdAt: new Date().toISOString(),
-      type: 'entrada',
-      variantId: variant.id,
-      sku: variant.sku,
-      productName: variant.name,
-      quantityDelta: params.quantity,
-      previousStock: prevStock,
-      newStock,
-      note: `Proveedor: ${params.supplier}`,
-    };
-    setMovements((prev) => [mov, ...prev]);
-
-    pushToast(
-      'success',
-      'Entrada registrada',
-      `+${params.quantity} pzas a ${variant.sku} (Stock actual: ${newStock})`
-    );
-    return true;
   };
 
-  const handleRegisterAdjustment = (params: {
+  const handleRegisterAdjustment = async (params: {
     variantId: string;
     newStock: number;
     reason: string;
-  }): boolean => {
-    const variant = products.find((p) => p.id === params.variantId);
-    if (!variant) {
-      pushToast('error', 'Producto no encontrado');
+  }): Promise<boolean> => {
+    try {
+      const { newStock } = await registerAdjustmentInDb({
+        sku: params.variantId,
+        newStock: params.newStock,
+        reason: params.reason,
+      });
+      await refreshFromDb();
+      pushToast(
+        'success',
+        'Ajuste guardado',
+        `${params.variantId} actualizado a ${newStock} pzas.`
+      );
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'Error al registrar ajuste',
+        getErrorMessage(err, 'Intenta de nuevo.')
+      );
       return false;
     }
-    if (!Number.isInteger(params.newStock) || params.newStock < 0) {
-      pushToast('error', 'Stock inválido', 'El stock nunca puede ser negativo.');
-      return false;
-    }
-
-    const prevStock = variant.stock;
-    const delta = params.newStock - prevStock;
-
-    setProducts((prev) =>
-      prev.map((p) => (p.id === variant.id ? { ...p, stock: params.newStock } : p))
-    );
-
-    const mov: InventoryMovement = {
-      id: generateId('mov'),
-      createdAt: new Date().toISOString(),
-      type: 'ajuste',
-      variantId: variant.id,
-      sku: variant.sku,
-      productName: variant.name,
-      quantityDelta: delta,
-      previousStock: prevStock,
-      newStock: params.newStock,
-      note: params.reason,
-    };
-    setMovements((prev) => [mov, ...prev]);
-
-    pushToast(
-      'success',
-      'Ajuste guardado',
-      `${variant.sku} actualizado a ${params.newStock} pzas.`
-    );
-    return true;
   };
 
   // Client Handlers
-  const handleCreateClient = (data: {
+  const handleCreateClient = async (data: {
     name: string;
     phone: string;
     email?: string;
     isFrequent: boolean;
     points: number;
-  }): boolean => {
-    const newClient: Client = {
-      id: generateId('cli'),
-      name: data.name,
-      phone: data.phone,
-      email: data.email || '',
-      isFrequent: data.isFrequent,
-      points: data.points,
-      createdAt: new Date().toISOString(),
-    };
-    setClients((prev) => [newClient, ...prev]);
-    pushToast('success', 'Cliente registrado', newClient.name);
-    return true;
+  }): Promise<boolean> => {
+    try {
+      const created = await createClientInDb(data);
+      await refreshFromDb();
+      pushToast('success', 'Cliente registrado', created.name);
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'No se pudo registrar el cliente',
+        getErrorMessage(err, 'Intenta de nuevo.')
+      );
+      return false;
+    }
   };
 
-  const handleUpdateClient = (updated: Client): boolean => {
-    setClients((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
-    pushToast('success', 'Cliente actualizado', updated.name);
-    return true;
+  const handleUpdateClient = async (updated: Client): Promise<boolean> => {
+    try {
+      const saved = await updateClientInDb(updated);
+      await refreshFromDb();
+      pushToast('success', 'Cliente actualizado', saved.name);
+      return true;
+    } catch (err) {
+      pushToast(
+        'error',
+        'No se pudo actualizar el cliente',
+        getErrorMessage(err, 'Intenta de nuevo.')
+      );
+      return false;
+    }
   };
 
   // Reset Demo Data
-  const handleResetDemoData = () => {
-    const freshProducts = getInitialProducts();
-    const freshClients = getInitialClients();
-    const freshSales = getInitialSales();
-    const freshMovements = getInitialMovements();
-
-    setProducts(freshProducts);
-    setClients(freshClients);
-    setSales(freshSales);
-    setMovements(freshMovements);
-    setNextFolio(INITIAL_NEXT_FOLIO);
-    setCart([]);
-    setSelectedClientId('');
-
-    writeStorage(STORAGE_KEYS.PRODUCTS, freshProducts);
-    writeStorage(STORAGE_KEYS.CLIENTS, freshClients);
-    writeStorage(STORAGE_KEYS.SALES, freshSales);
-    writeStorage(STORAGE_KEYS.MOVEMENTS, freshMovements);
-    writeStorage(STORAGE_KEYS.NEXT_FOLIO, INITIAL_NEXT_FOLIO);
-
-    pushToast(
-      'success',
-      'Datos restablecidos',
-      'Se cargaron las variantes, clientes y ventas de ejemplo.'
-    );
+  const handleResetDemoData = async (): Promise<void> => {
+    setIsSyncing(true);
+    try {
+      const fresh = await resetDatabaseWithDemoData();
+      applyAppData(fresh);
+      setCart([]);
+      setSelectedClientId('');
+      pushToast(
+        'success',
+        'Datos restablecidos',
+        'Se cargaron las variantes, clientes y ventas de ejemplo en la base de datos.'
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'No se pudieron restablecer los datos',
+        getErrorMessage(err, 'Verifica los permisos de Supabase.')
+      );
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   return (
@@ -608,8 +602,17 @@ export default function App() {
             })}
           </nav>
 
-          {/* Help / Guide Trigger */}
+          {/* Right Actions */}
           <div className="flex items-center gap-2 shrink-0">
+            {isSyncing && (
+              <span
+                aria-label="Sincronizando con la base de datos"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8B5CF6]"
+              >
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span className="hidden sm:inline">Sincronizando...</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={() => setWelcomeOpen(true)}
@@ -625,60 +628,96 @@ export default function App() {
 
       {/* Main Content */}
       <main className="no-print flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 sm:pt-6 pb-24 md:pb-10">
-        {activeTab === 'vender' && (
-          <PosTab
-            products={products}
-            clients={clients}
-            cart={cart}
-            selectedClientId={selectedClientId}
-            onSelectClient={setSelectedClientId}
-            onQuickCreateClient={handleQuickCreateClient}
-            onAddToCart={handleAddToCart}
-            onUpdateCartQuantity={handleUpdateCartQuantity}
-            onRemoveFromCart={handleRemoveFromCart}
-            onClearCart={handleClearCart}
-            onCompleteSale={handleCompleteSale}
-            onNotifyError={(title, description) => pushToast('error', title, description)}
-          />
-        )}
+        {isInitialLoading ? (
+          <div className="rounded-3xl bg-white p-12 text-center shadow-sm border border-pink-100 flex flex-col items-center justify-center gap-3">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-pink-50 text-[#EC4899]">
+              <Loader2 className="h-7 w-7 animate-spin" />
+            </div>
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Cargando ModaFácil...
+            </h2>
+            <p className="text-sm text-slate-500">
+              Conectando con tu inventario y ventas en Supabase
+            </p>
+          </div>
+        ) : loadError ? (
+          <div className="rounded-3xl bg-white p-8 sm:p-10 text-center shadow-sm border border-red-200 max-w-lg mx-auto space-y-4">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-50 text-red-500">
+              <AlertTriangle className="h-7 w-7" />
+            </div>
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                No pudimos cargar los datos
+              </h2>
+              <p className="mt-1 text-sm text-red-600">{loadError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadInitialData(true)}
+              className="min-h-[46px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#EC4899] to-[#8B5CF6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-pink-500/20 hover:opacity-95"
+            >
+              <RefreshCw className="h-4 w-4" />
+              <span>Reintentar</span>
+            </button>
+          </div>
+        ) : (
+          <>
+            {activeTab === 'vender' && (
+              <PosTab
+                products={products}
+                clients={clients}
+                cart={cart}
+                selectedClientId={selectedClientId}
+                onSelectClient={setSelectedClientId}
+                onQuickCreateClient={handleQuickCreateClient}
+                onAddToCart={handleAddToCart}
+                onUpdateCartQuantity={handleUpdateCartQuantity}
+                onRemoveFromCart={handleRemoveFromCart}
+                onClearCart={handleClearCart}
+                onCompleteSale={handleCompleteSale}
+                onNotifyError={(title, description) => pushToast('error', title, description)}
+              />
+            )}
 
-        {activeTab === 'catalogo' && (
-          <CatalogTab
-            products={products}
-            onCreateVariant={handleCreateVariant}
-            onUpdateVariant={handleUpdateVariant}
-            onDeleteVariant={handleDeleteVariant}
-          />
-        )}
+            {activeTab === 'catalogo' && (
+              <CatalogTab
+                products={products}
+                onCreateVariant={handleCreateVariant}
+                onUpdateVariant={handleUpdateVariant}
+                onDeleteVariant={handleDeleteVariant}
+              />
+            )}
 
-        {activeTab === 'inventario' && (
-          <InventoryTab
-            products={products}
-            movements={movements}
-            onRegisterEntry={handleRegisterEntry}
-            onRegisterAdjustment={handleRegisterAdjustment}
-            onNotifyError={(title, description) => pushToast('error', title, description)}
-          />
-        )}
+            {activeTab === 'inventario' && (
+              <InventoryTab
+                products={products}
+                movements={movements}
+                onRegisterEntry={handleRegisterEntry}
+                onRegisterAdjustment={handleRegisterAdjustment}
+                onNotifyError={(title, description) => pushToast('error', title, description)}
+              />
+            )}
 
-        {activeTab === 'clientes' && (
-          <ClientsTab
-            clients={clients}
-            sales={sales}
-            onCreateClient={handleCreateClient}
-            onUpdateClient={handleUpdateClient}
-          />
-        )}
+            {activeTab === 'clientes' && (
+              <ClientsTab
+                clients={clients}
+                sales={sales}
+                onCreateClient={handleCreateClient}
+                onUpdateClient={handleUpdateClient}
+              />
+            )}
 
-        {activeTab === 'reportes' && (
-          <ReportsTab
-            products={products}
-            sales={sales}
-            onPreviewReceipt={(sale) =>
-              setActiveReceipt({ sale, lowStockAlerts: [], isReprint: true })
-            }
-            onResetDemoData={handleResetDemoData}
-          />
+            {activeTab === 'reportes' && (
+              <ReportsTab
+                products={products}
+                sales={sales}
+                onPreviewReceipt={(sale) =>
+                  setActiveReceipt({ sale, lowStockAlerts: [], isReprint: true })
+                }
+                onResetDemoData={handleResetDemoData}
+              />
+            )}
+          </>
         )}
       </main>
 
@@ -725,7 +764,7 @@ export default function App() {
       {/* Modals & Toasts */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
 
-      <WelcomeModal open={welcomeOpen} onClose={handleCloseWelcome} />
+      <WelcomeModal open={welcomeOpen} onClose={() => setWelcomeOpen(false)} />
 
       <ReceiptModal
         sale={activeReceipt?.sale ?? null}

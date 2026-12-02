@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Banknote,
   CreditCard,
+  Loader2,
   Minus,
   Plus,
   Search,
@@ -28,7 +29,7 @@ interface PosTabProps {
     phone: string;
     email?: string;
     isFrequent: boolean;
-  }) => Client | null;
+  }) => Promise<Client | null>;
   onAddToCart: (variant: ProductVariant, quantity: number) => void;
   onUpdateCartQuantity: (variantId: string, nextQuantity: number) => void;
   onRemoveFromCart: (variantId: string) => void;
@@ -37,7 +38,7 @@ interface PosTabProps {
     method: PaymentMethod;
     cashReceived?: number;
     cardAuthRef?: string;
-  }) => boolean;
+  }) => Promise<boolean>;
   onNotifyError: (title: string, description?: string) => void;
 }
 
@@ -66,12 +67,14 @@ export function PosTab({
   const [newClientEmail, setNewClientEmail] = useState('');
   const [newClientFrequent, setNewClientFrequent] = useState(true);
   const [quickClientError, setQuickClientError] = useState('');
+  const [isCreatingClient, setIsCreatingClient] = useState(false);
 
   // Payment state
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('efectivo');
   const [cashReceivedStr, setCashReceivedStr] = useState('');
   const [cardAuthRef, setCardAuthRef] = useState('');
   const [checkoutError, setCheckoutError] = useState('');
+  const [isSubmittingSale, setIsSubmittingSale] = useState(false);
 
   const filteredProducts = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -144,8 +147,9 @@ export function PosTab({
     setQtyInputs((prev) => ({ ...prev, [variant.id]: '1' }));
   };
 
-  const handleCreateQuickClient = (e: FormEvent) => {
+  const handleCreateQuickClient = async (e: FormEvent) => {
     e.preventDefault();
+    if (isCreatingClient) return;
     const name = newClientName.trim();
     const phone = newClientPhone.trim();
     if (!name) {
@@ -156,24 +160,30 @@ export function PosTab({
       setQuickClientError('Escribe el teléfono del cliente.');
       return;
     }
-    const created = onQuickCreateClient({
-      name,
-      phone,
-      email: newClientEmail.trim(),
-      isFrequent: newClientFrequent,
-    });
-    if (created) {
-      setNewClientName('');
-      setNewClientPhone('');
-      setNewClientEmail('');
-      setNewClientFrequent(true);
-      setQuickClientError('');
-      setShowQuickClient(false);
+    setIsCreatingClient(true);
+    try {
+      const created = await onQuickCreateClient({
+        name,
+        phone,
+        email: newClientEmail.trim(),
+        isFrequent: newClientFrequent,
+      });
+      if (created) {
+        setNewClientName('');
+        setNewClientPhone('');
+        setNewClientEmail('');
+        setNewClientFrequent(true);
+        setQuickClientError('');
+        setShowQuickClient(false);
+      }
+    } finally {
+      setIsCreatingClient(false);
     }
   };
 
-  const handleCheckoutSubmit = (e: FormEvent) => {
+  const handleCheckoutSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSubmittingSale) return;
     setCheckoutError('');
 
     if (cart.length === 0) {
@@ -218,14 +228,19 @@ export function PosTab({
         onNotifyError('Efectivo insuficiente', msg);
         return;
       }
-      const ok = onCompleteSale({
-        method: 'efectivo',
-        cashReceived: Math.round(cashReceivedNum * 100) / 100,
-      });
-      if (ok) {
-        setCashReceivedStr('');
-        setCardAuthRef('');
-        setCheckoutError('');
+      setIsSubmittingSale(true);
+      try {
+        const ok = await onCompleteSale({
+          method: 'efectivo',
+          cashReceived: Math.round(cashReceivedNum * 100) / 100,
+        });
+        if (ok) {
+          setCashReceivedStr('');
+          setCardAuthRef('');
+          setCheckoutError('');
+        }
+      } finally {
+        setIsSubmittingSale(false);
       }
     } else {
       const ref = cardAuthRef.trim();
@@ -235,14 +250,19 @@ export function PosTab({
         onNotifyError('Falta autorización', msg);
         return;
       }
-      const ok = onCompleteSale({
-        method: 'tarjeta',
-        cardAuthRef: ref,
-      });
-      if (ok) {
-        setCashReceivedStr('');
-        setCardAuthRef('');
-        setCheckoutError('');
+      setIsSubmittingSale(true);
+      try {
+        const ok = await onCompleteSale({
+          method: 'tarjeta',
+          cardAuthRef: ref,
+        });
+        if (ok) {
+          setCashReceivedStr('');
+          setCardAuthRef('');
+          setCheckoutError('');
+        }
+      } finally {
+        setIsSubmittingSale(false);
       }
     }
   };
@@ -517,9 +537,11 @@ export function PosTab({
               )}
               <button
                 type="submit"
-                className="w-full min-h-[42px] rounded-xl bg-[#8B5CF6] px-4 py-2 text-xs font-bold text-white hover:bg-purple-600 transition-colors"
+                disabled={isCreatingClient}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#8B5CF6] px-4 py-2 text-xs font-bold text-white hover:bg-purple-600 disabled:opacity-60 transition-colors"
               >
-                Guardar y seleccionar
+                {isCreatingClient && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{isCreatingClient ? 'Guardando...' : 'Guardar y seleccionar'}</span>
               </button>
             </form>
           )}
@@ -791,10 +813,15 @@ export function PosTab({
 
           <button
             type="submit"
-            disabled={cart.length === 0}
-            className="w-full min-h-[52px] rounded-2xl bg-gradient-to-r from-[#EC4899] via-[#8B5CF6] to-[#FB923C] px-5 py-3 text-base font-extrabold text-white shadow-lg shadow-pink-500/25 hover:opacity-95 active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed transition-all"
+            disabled={cart.length === 0 || isSubmittingSale}
+            className="w-full min-h-[52px] inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#EC4899] via-[#8B5CF6] to-[#FB923C] px-5 py-3 text-base font-extrabold text-white shadow-lg shadow-pink-500/25 hover:opacity-95 active:scale-[0.99] disabled:opacity-45 disabled:cursor-not-allowed transition-all"
           >
-            Confirmar venta · {formatMXN(total)}
+            {isSubmittingSale && <Loader2 className="h-5 w-5 animate-spin" />}
+            <span>
+              {isSubmittingSale
+                ? 'Procesando venta...'
+                : `Confirmar venta · ${formatMXN(total)}`}
+            </span>
           </button>
         </form>
       </aside>

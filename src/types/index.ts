@@ -7,7 +7,8 @@ export type PaymentMethod = 'efectivo' | 'tarjeta';
 export type MovementType = 'entrada' | 'salida' | 'ajuste';
 
 export interface ProductVariant {
-  id: string;
+  id: string; // Equals sku (PK in variante)
+  productId?: string | number;
   sku: string;
   name: string;
   category: Category;
@@ -19,7 +20,7 @@ export interface ProductVariant {
 }
 
 export interface Client {
-  id: string;
+  id: string; // String representation of id_cliente
   name: string;
   phone: string;
   email?: string;
@@ -29,7 +30,7 @@ export interface Client {
 }
 
 export interface CartItem {
-  variantId: string;
+  variantId: string; // sku
   sku: string;
   name: string;
   size: string;
@@ -50,7 +51,7 @@ export interface SaleItem {
 }
 
 export interface Sale {
-  id: string;
+  id: string; // String representation of id_venta
   folio: string;
   createdAt: string;
   clientId: string | null;
@@ -76,8 +77,8 @@ export interface InventoryMovement {
   sku: string;
   productName: string;
   quantityDelta: number;
-  previousStock: number;
-  newStock: number;
+  previousStock?: number;
+  newStock?: number;
   note: string;
 }
 

@@ -4,6 +4,7 @@ import {
   ArrowDownCircle,
   ArrowUpCircle,
   ClipboardList,
+  Loader2,
   PackagePlus,
   RefreshCw,
 } from 'lucide-react';
@@ -17,12 +18,12 @@ interface InventoryTabProps {
     variantId: string;
     quantity: number;
     supplier: string;
-  }) => boolean;
+  }) => Promise<boolean>;
   onRegisterAdjustment: (params: {
     variantId: string;
     newStock: number;
     reason: string;
-  }) => boolean;
+  }) => Promise<boolean>;
   onNotifyError: (title: string, description?: string) => void;
 }
 
@@ -41,6 +42,7 @@ export function InventoryTab({
   const [entryQty, setEntryQty] = useState('');
   const [entrySupplier, setEntrySupplier] = useState('');
   const [entryError, setEntryError] = useState('');
+  const [isSubmittingEntry, setIsSubmittingEntry] = useState(false);
   const entryQtyInputRef = useRef<HTMLInputElement | null>(null);
 
   // Adjustment form
@@ -48,6 +50,7 @@ export function InventoryTab({
   const [adjNewStock, setAdjNewStock] = useState('');
   const [adjReason, setAdjReason] = useState('');
   const [adjError, setAdjError] = useState('');
+  const [isSubmittingAdj, setIsSubmittingAdj] = useState(false);
 
   const resolvedEntryVariantId = useMemo(
     () => (products.some((p) => p.id === entryVariantId) ? entryVariantId : products[0]?.id ?? ''),
@@ -83,8 +86,9 @@ export function InventoryTab({
     }, 60);
   };
 
-  const handleEntrySubmit = (e: FormEvent) => {
+  const handleEntrySubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSubmittingEntry) return;
     setEntryError('');
 
     if (!resolvedEntryVariantId) {
@@ -108,21 +112,27 @@ export function InventoryTab({
       return;
     }
 
-    const ok = onRegisterEntry({
-      variantId: resolvedEntryVariantId,
-      quantity: qtyNum,
-      supplier,
-    });
+    setIsSubmittingEntry(true);
+    try {
+      const ok = await onRegisterEntry({
+        variantId: resolvedEntryVariantId,
+        quantity: qtyNum,
+        supplier,
+      });
 
-    if (ok) {
-      setEntryQty('');
-      setEntrySupplier('');
-      setEntryError('');
+      if (ok) {
+        setEntryQty('');
+        setEntrySupplier('');
+        setEntryError('');
+      }
+    } finally {
+      setIsSubmittingEntry(false);
     }
   };
 
-  const handleAdjustmentSubmit = (e: FormEvent) => {
+  const handleAdjustmentSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isSubmittingAdj) return;
     setAdjError('');
 
     if (!resolvedAdjVariantId) {
@@ -144,16 +154,21 @@ export function InventoryTab({
       return;
     }
 
-    const ok = onRegisterAdjustment({
-      variantId: resolvedAdjVariantId,
-      newStock: stockNum,
-      reason,
-    });
+    setIsSubmittingAdj(true);
+    try {
+      const ok = await onRegisterAdjustment({
+        variantId: resolvedAdjVariantId,
+        newStock: stockNum,
+        reason,
+      });
 
-    if (ok) {
-      setAdjNewStock('');
-      setAdjReason('');
-      setAdjError('');
+      if (ok) {
+        setAdjNewStock('');
+        setAdjReason('');
+        setAdjError('');
+      }
+    } finally {
+      setIsSubmittingAdj(false);
     }
   };
 
@@ -310,10 +325,11 @@ export function InventoryTab({
 
               <button
                 type="submit"
-                disabled={products.length === 0}
-                className="w-full min-h-[48px] rounded-2xl bg-[#14B8A6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-teal-500/20 hover:bg-teal-600 disabled:opacity-45 transition-all"
+                disabled={products.length === 0 || isSubmittingEntry}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#14B8A6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-teal-500/20 hover:bg-teal-600 disabled:opacity-45 transition-all"
               >
-                Registrar entrada
+                {isSubmittingEntry && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{isSubmittingEntry ? 'Guardando...' : 'Registrar entrada'}</span>
               </button>
             </form>
           ) : (
@@ -394,10 +410,11 @@ export function InventoryTab({
 
               <button
                 type="submit"
-                disabled={products.length === 0}
-                className="w-full min-h-[48px] rounded-2xl bg-[#8B5CF6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-purple-500/20 hover:bg-purple-600 disabled:opacity-45 transition-all"
+                disabled={products.length === 0 || isSubmittingAdj}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#8B5CF6] px-5 py-2.5 text-sm font-bold text-white shadow-md shadow-purple-500/20 hover:bg-purple-600 disabled:opacity-45 transition-all"
               >
-                Guardar ajuste
+                {isSubmittingAdj && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{isSubmittingAdj ? 'Guardando...' : 'Guardar ajuste'}</span>
               </button>
             </form>
           )}
@@ -496,10 +513,15 @@ export function InventoryTab({
                           {typeLabel} · {mov.note}
                         </p>
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          {formatDateTime(mov.createdAt)} · Stock final:{' '}
-                          <span className="font-mono-num font-semibold text-slate-600">
-                            {mov.newStock}
-                          </span>
+                          {formatDateTime(mov.createdAt)}
+                          {mov.newStock !== undefined && (
+                            <>
+                              {' · Stock final: '}
+                              <span className="font-mono-num font-semibold text-slate-600">
+                                {mov.newStock}
+                              </span>
+                            </>
+                          )}
                         </p>
                       </div>
                     </div>
